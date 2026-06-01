@@ -33,3 +33,4 @@ cp -R yarno "$HOME/Library/Application Support/Oxine/Plugins/"
 ## plugins
 
 - **yarno** — create a fresh yarno meeting room and copy the link.
+- **portty** — show what apps are running on what port, with Kill and Force Quit buttons.

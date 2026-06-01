@@ -1,0 +1,191 @@
+#!/bin/bash
+CACHE="$HOME/Library/Caches/com.oxine.ports-plugin"
+BIN="$CACHE/PortsApp"
+SRC="$CACHE/PortsApp.swift"
+SIG="$CACHE/.sdk_ver"
+
+cur_sdk=$(sw_vers -productVersion 2>/dev/null || echo "0")
+if [ ! -f "$BIN" ] || [ "$(cat "$SIG" 2>/dev/null)" != "$cur_sdk" ]; then
+  mkdir -p "$CACHE"
+  cat > "$SRC" <<'SWIFT'
+import AppKit
+import SwiftUI
+
+struct ProcEntry: Identifiable, Equatable {
+  let id = UUID()
+  let pid: String
+  let port: String
+  let name: String
+}
+
+struct PortsView: View {
+  @State private var entries: [ProcEntry] = []
+  @State private var message: String?
+  @State private var showMessage = false
+  @State private var timer: Timer?
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        Text("PID").frame(width: 64, alignment: .leading).font(.caption).foregroundStyle(.secondary)
+        Text("Port").frame(width: 64, alignment: .leading).font(.caption).foregroundStyle(.secondary)
+        Text("Process").font(.caption).foregroundStyle(.secondary)
+        Spacer(minLength: 0)
+        Text("\(entries.count) listening").font(.caption2).foregroundStyle(.tertiary).padding(.trailing, 4)
+      }
+      .padding(.horizontal, 14).padding(.vertical, 8)
+
+      Divider().opacity(0.4)
+
+      if entries.isEmpty {
+        VStack {
+          Spacer()
+          Image(systemName: "network.slash").font(.largeTitle).foregroundStyle(.tertiary)
+          Text("No processes listening on any port").foregroundStyle(.secondary).padding(.top, 4)
+          Spacer()
+        }
+      } else {
+        List(entries) { entry in
+          HStack(spacing: 0) {
+            Text(entry.pid).frame(width: 64, alignment: .leading).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+            Text(entry.port).frame(width: 64, alignment: .leading).font(.system(.body, design: .monospaced)).foregroundStyle(.primary)
+            Text(entry.name).font(.body).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+              Button("Kill") { killProc(entry, force: false) }
+                .buttonStyle(.glassProminent).tint(.red).controlSize(.small)
+              Button("Force") { killProc(entry, force: true) }
+                .buttonStyle(.glassProminent).tint(.orange).controlSize(.small)
+            }
+            .padding(.leading, 8)
+          }
+          .padding(.horizontal, 14).padding(.vertical, 4)
+          .listRowInsets(EdgeInsets())
+          .listRowSeparator(.visible).listRowSeparatorTint(.secondary.opacity(0.2))
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+      }
+    }
+    .frame(minWidth: 480, minHeight: 200)
+    .background(.ultraThinMaterial)
+    .alert("", isPresented: $showMessage) {
+      Button("OK") {}
+    } message: {
+      Text(message ?? "")
+    }
+    .onAppear {
+      refreshProcesses()
+      timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
+        refreshProcesses()
+      }
+    }
+    .onDisappear {
+      timer?.invalidate()
+    }
+    .onChange(of: entries.count) { _ in fitWindow() }
+  }
+
+  func fitWindow() {
+    guard !entries.isEmpty else { return }
+    let rowH: CGFloat = 32
+    let headerH: CGFloat = 36
+    let chrome: CGFloat = 28
+    let h = min(max(headerH + CGFloat(entries.count) * rowH + chrome, 200), 520)
+    if let w = NSApp.windows.first {
+      var f = w.frame
+      f.size.height = h
+      f.size.width = max(f.width, 480)
+      w.setFrame(f, display: true, animate: true)
+    }
+  }
+
+  func refreshProcesses() {
+    let task = Process()
+    task.launchPath = "/bin/bash"
+    task.arguments = ["-c", Parsing.lsofCommand]
+    let out = Pipe()
+    task.standardOutput = out
+    do {
+      try task.run()
+      task.waitUntilExit()
+      let data = out.fileHandleForReading.readDataToEndOfFile()
+      let raw = String(data: data, encoding: .utf8) ?? ""
+      var newEntries: [ProcEntry] = []
+      for line in raw.split(separator: "\n") where !line.isEmpty {
+        let parts = line.split(separator: ":")
+        if parts.count >= 3 {
+          newEntries.append(ProcEntry(pid: String(parts[0]), port: String(parts[1]), name: String(parts[2...].joined(separator: ":"))))
+        }
+      }
+      DispatchQueue.main.async { self.entries = newEntries }
+    } catch {}
+  }
+
+  func killProc(_ entry: ProcEntry, force: Bool) {
+    let sig = force ? "kill -9" : "kill"
+    let task = Process()
+    task.launchPath = "/bin/bash"
+    task.arguments = ["-c", "\(sig) \(entry.pid) 2>/dev/null; echo $?"]
+    let out = Pipe()
+    task.standardOutput = out
+    do {
+      try task.run()
+      task.waitUntilExit()
+      let data = out.fileHandleForReading.readDataToEndOfFile()
+      let rc = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
+      if rc == "0" {
+        message = "\(force ? "Force killed" : "Killed") \(entry.name) (PID \(entry.pid)) on port \(entry.port)."
+      } else {
+        message = "Could not kill PID \(entry.pid). Permission denied?"
+      }
+    } catch {
+      message = "Failed: \(error.localizedDescription)"
+    }
+    showMessage = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { refreshProcesses() }
+  }
+}
+
+enum Parsing {
+  static let lsofCommand = "lsof -iTCP -sTCP:LISTEN -P -n 2>/dev/null | awk 'NR>1 {cmd=\"ps -o comm= -p \"$2\" 2>/dev/null\"; cmd|getline p; close(cmd); if(p==\"\")p=\"?\"; split($9,a,\":\"); port=a[length(a)]; if(port~/^[0-9]+$/) {k=$2\":\"port; if(!seen[k]++) print $2\":\"port\":\"substr(p,1,40)}}' | sort -t: -k2 -n"
+}
+
+class AppDelegate: NSObject, NSApplicationDelegate {
+  var window: NSWindow!
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let hosting = NSHostingView(rootView: PortsView())
+    hosting.autoresizingMask = [.width, .height]
+
+    let vc = NSViewController()
+    vc.view = hosting
+
+    window = NSWindow(contentViewController: vc)
+    window.title = "Listening Ports"
+    window.setContentSize(NSSize(width: 560, height: 300))
+    window.styleMask = [.titled, .closable, .miniaturizable]
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = true
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
+SWIFT
+
+  swiftc -o "$BIN" "$SRC" -framework SwiftUI -framework AppKit 2>"$CACHE/last_err"
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    osascript -e "display dialog \"Plugin build failed. See $CACHE/last_err\" buttons {\"OK\"} default button 1 with title \"Build Error\" with icon stop"
+    exit 1
+  fi
+  echo "$cur_sdk" > "$SIG"
+fi
+
+"$BIN"

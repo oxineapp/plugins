@@ -1,0 +1,10 @@
+{
+  "name": "Portty",
+  "icon": "network.badge.shield.half.filled",
+  "color": "#66D9FF",
+  "description": "Show apps on ports.",
+  "input": "none",
+  "output": "none",
+  "permissions": [],
+  "mode": "instant"
+}
