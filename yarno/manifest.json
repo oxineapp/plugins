@@ -1,0 +1,10 @@
+{
+  "name": "yarno",
+  "icon": "video.fill",
+  "color": "#7CF6A0",
+  "description": "Spins up a fresh yarno meeting room, opens it, and copies the link to share.",
+  "input": "none",
+  "output": "copy",
+  "permissions": ["network"],
+  "mode": "instant"
+}
